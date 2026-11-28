@@ -1,0 +1,11 @@
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+modules/lambda/build/
+*.zip
+
+# Never commit secrets or personal files
+photos/
+.env

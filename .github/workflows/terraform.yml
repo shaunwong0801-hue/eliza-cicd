@@ -1,0 +1,124 @@
+name: Terraform CI/CD
+
+on:
+  pull_request:
+    branches: [main] # PR -> plan dev only
+  push:
+    branches: [main] # merge -> apply dev, then prod after approval
+  workflow_dispatch: # manual "Run workflow" button -> destroy
+    inputs:
+      environment:
+        description: "Environment to DESTROY"
+        type: choice
+        options: [dev, prod]
+        required: true
+
+permissions:
+  contents: read
+
+# Only one Terraform run at a time; later runs wait in a queue
+concurrency:
+  group: terraform
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-southeast-1
+  TF_VERSION: "1.17.1" # <-- set to the SAME version as "terraform version" on your PC
+
+jobs:
+  plan-dev:
+    name: Plan (dev)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    environment: dev # uses the dev secrets (fluffy-user)
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+    defaults:
+      run:
+        working-directory: envs/dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - name: Format check
+        run: terraform fmt -check -recursive ../..
+      - name: Init
+        run: terraform init -input=false
+      - name: Validate
+        run: terraform validate
+      - name: Plan
+        run: terraform plan -input=false
+
+  deploy-dev:
+    name: Deploy (dev)
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: dev
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+    defaults:
+      run:
+        working-directory: envs/dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - name: Init
+        run: terraform init -input=false
+      - name: Apply
+        run: terraform apply -auto-approve -input=false
+      - name: Show URL
+        run: echo "Dev website -> $(terraform output -raw website_url)"
+
+  deploy-prod:
+    name: Deploy (prod)
+    needs: deploy-dev # only runs if dev succeeded
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: prod # pauses here for your approval, then uses prod secrets
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+    defaults:
+      run:
+        working-directory: envs/prod
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - name: Init
+        run: terraform init -input=false
+      - name: Apply
+        run: terraform apply -auto-approve -input=false
+      - name: Show URL
+        run: echo "Prod website -> $(terraform output -raw website_url)"
+
+  destroy:
+    name: Destroy (${{ inputs.environment }})
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }} # prod destroy also needs approval
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+    defaults:
+      run:
+        working-directory: envs/${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - name: Init
+        run: terraform init -input=false
+      - name: Destroy
+        run: terraform destroy -auto-approve -input=false
